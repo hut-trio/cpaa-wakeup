@@ -31,7 +31,7 @@
 | 块 | 接口 | 规矩 |
 |---|---|---|
 | 跨进程锁 | `acquireLock(lockPath,{waitMs,staleMs})` / `releaseLock(lockPath)` | `openSync 'wx'` 建锁；陈旧判定两条：超过 `staleMs`（默认 30s）或持有者 pid 已不在；清锁**先改名 `.stale.<时间戳>` 再删**，不误删别人刚建的新锁；`releaseLock` 只删自己的锁。**锁只包写盘那一段**，不把生成也锁进去。 |
-| 便条 | `writeNote({dir,text,ttlDays})` / `readNotes({dir})` / `voidNote()` / `noteSection()` | 一张一张文件：`notes/<YYYYMMDD-HHMM>.md`，首行 `expires: YYYY-MM-DD`；过期**只跳过不报错**；作废是改名 `.void`，原文件留着。 |
+| 便条 | `writeNote({dir,text,ttlDays})` / `readNotes({dir})` / `voidNote()` / `noteSection()` | 一张一张文件：`notes/<YYYYMMDD-HHMMSS-mmm-rand>.md`（毫秒 + 随机后缀、`wx` 独占创建，同一进程同一毫秒写两条也不互相覆盖），首行 `expires: YYYY-MM-DD`；过期**只跳过不报错**；作废是改名 `.void`，原文件留着。 |
 | 空闲判定 | `checkIdle({sessionFile,idleSec,stateFile,probe})` | 默认会话文件最后写入时间＝最后一次活动；不够闲 → skip（`too-busy`）；同一版已生成过 → skip（`already-generated`）。给了 `probe` 就用它给的时间（多源取最新），返回里的 `source` 说明取自哪里；探针说 `{skip:true}` 就原样透理由，抛错按 `probe-error` 拦下。 |
 | 试运行 | `generate({dryRunDir})` | 只写 `wake-pack.json` / `wake-meta.json` 到试运行目录；生产包、上一版备份、状态文件**一个字节都不动**。 |
 | 探针注入点 | `buildWake({probe})` → `probe({stage,…})` | 每个阶段回调一次（`section` / `missing` / `budget` / `done`），给宿主接自己的观测；**探针自己抛错不带塌主流程**。同时 `buildWake` 返回 `sources`：每段一条 `{label,file,fromLine,toLine,chars,truncated}` 回执——「这段来自哪个文件哪几行」可核。 |
@@ -121,6 +121,7 @@ node test/wake-core.test.mjs # 31/31 PASS
 
 ## 版本与变更
 
+- **0.2.3**（2026-12-15）：修复便条同名覆盖——文件名由「分钟 + pid」改为「毫秒时间戳 + 随机后缀」并用 `wx` 独占创建；`readNotes` 从文件名解析到秒/毫秒；加「同一毫秒写两条不覆盖」测试（31 → 32 条）。
 - **0.2.2**（2026-12-07）：`checkIdle()` 支持 `probe` 注入——「最近活动时间」不再只认 `sessionFile` 的 mtime，可换成会话 + 心跳 + 日志多源取最新；返回 `{skip:true, reason}` 透传理由，抛错按 `probe-error` 拦下；返回值多一个 `source` 说明时间取自哪里；`generate()` 写 state 时复用同一次判定（不再二次调探针）；测试 29 → 31 条。
 - **0.2.1**（2026-12-07）：补两块——`probe` 注入点（每段一条来源回执 `sources`）、真写后的 JSONL 审计（`auditLog`）；`--audit-dir` 改名 `--dry-run`（旧名报错提示，不静默忽略）；测试 23 → 29 条。
 - **0.2.0**（2026-12-07）：补上四块——跨进程锁（锁只包写盘、陈旧锁先改名再删）、便条（`notes/` + `expires` 首行、过期跳过、作废保留）、`--if-idle` 空闲判定、`--audit-dir` 审计模式；新增 `src/cli.mjs`；测试 9 → 23 条。

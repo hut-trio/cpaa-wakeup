@@ -165,6 +165,18 @@ ok('便条：写了能读回，首行是 expires', () => {
   assert.equal(notes[0].text, '今天的光是斜的')
 })
 
+ok('便条：同一毫秒写两条不互相覆盖', () => {
+  const d = mk()
+  const dir = noteDirOf(d)
+  const a = writeNote({ dir, text: '第一条', now: T0 })
+  const b = writeNote({ dir, text: '第二条', now: T0 })
+  assert.equal(a.ok && b.ok, true)
+  assert.notEqual(a.file, b.file)
+  assert.equal(fs.readdirSync(dir).filter((n) => n.endsWith('.md')).length, 2)
+  const texts = readNotes({ dir, now: T0 }).notes.map((n) => n.text).sort()
+  assert.deepEqual(texts, ['第一条', '第二条'].sort())
+})
+
 ok('便条：空的不写，也不算错', () => {
   const d = mk()
   assert.equal(writeNote({ dir: noteDirOf(d), text: '   ', now: T0 }).ok, false)

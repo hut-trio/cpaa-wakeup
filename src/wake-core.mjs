@@ -11,6 +11,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import crypto from 'node:crypto'
 
 export const DEFAULT_PLAN = {
   // 按优先级从小到大；越靠前越先被放进包里
@@ -141,11 +142,14 @@ export function acquireLock(lockPath, { waitMs = 25000, staleMs = 30000, sleepMs
       }
       return { ok: true, cleared, waitedMs: waitMs - Math.max(0, deadline - Date.now()) }
     } catch (e) {
-      if (e.code !== 'EEXIST') throw new Error(`lock-unwritable:${e.code || e.message}`)
+      // Windows can report EPERM while another process creates/deletes the lock.
+      if (e.code !== 'EEXIST' && e.code !== 'EPERM' && e.code !== 'EACCES') throw new Error(`lock-unwritable:${e.code || e.message}`)
       let st = null
       try {
         st = fs.statSync(lockPath)
       } catch {
+        if (Date.now() >= deadline) return { ok: false, cleared, holder: 0, waitedMs: waitMs }
+        sleepSync(sleepMs)
         continue
       }
       const holder = Number((readJson(lockPath, {}) || {}).pid) || 0
@@ -201,8 +205,9 @@ export function writeWake(file, markdown) {
 }
 
 // ---- ② 便条 -----------------------------------------------------------
-// 一张便条一个文件：notes/<时间戳>.md，首行 expires: YYYY-MM-DD，空行后是正文。
+// 一张便条一个文件：notes/<YYYYMMDD-HHMMSS-mmm-rand>.md，首行 expires: YYYY-MM-DD，空行后是正文。
 // 过期只跳过，不算错；作废就是把文件改名成 .void（原样留着，不删）。
+// 文件名精确到毫秒 + 随机后缀，并以 'wx' 独占创建：同一进程同一毫秒写两条也不会互相覆盖。
 export function noteDirOf(memDir) {
   return path.join(memDir, 'notes')
 }
@@ -212,11 +217,20 @@ export function writeNote({ dir, text, ttlDays = 7, now = Date.now() }) {
     .replace(/\s+/g, ' ')
     .trim()
   if (!body) return { ok: false, reason: 'empty' }
-  const file = path.join(dir, `${ymd(now).replace(/-/g, '')}-${hhmm(now).replace(':', '')}-${process.pid}.md`)
+  const d = new Date(now)
+  const base = `${ymd(now).replace(/-/g, '')}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}-${String(d.getMilliseconds()).padStart(3, '0')}`
   const expires = ymd(now + ttlDays * 24 * 3600 * 1000)
   fs.mkdirSync(dir, { recursive: true })
-  fs.writeFileSync(file, `expires: ${expires}\n\n${body}\n`, 'utf8')
-  return { ok: true, file, expires }
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const file = path.join(dir, `${base}-${crypto.randomBytes(2).toString('hex')}.md`)
+    try {
+      fs.writeFileSync(file, `expires: ${expires}\n\n${body}\n`, { encoding: 'utf8', flag: 'wx' })
+      return { ok: true, file, expires }
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e
+    }
+  }
+  return { ok: false, reason: 'note-name-collision' }
 }
 
 function parseNoteFile(file) {
@@ -225,11 +239,11 @@ function parseNoteFile(file) {
   const first = nl >= 0 ? raw.slice(0, nl) : raw
   const m = /^expires:\s*(\d{4}-\d{2}-\d{2})/i.exec(first.trim())
   const body = (nl >= 0 ? raw.slice(nl + 1) : '').trim()
-  // 写入时间从文件名取：YYYYMMDD-HHMM[SS]
+  // 写入时间从文件名取：YYYYMMDD-HHMM[SS-mmm]（旧文件只有到分钟）
   let at = NaN
-  const fm = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(path.basename(file))
+  const fm = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(?:(\d{2})-(\d{3}))?/.exec(path.basename(file))
   if (fm) {
-    at = new Date(Number(fm[1]), Number(fm[2]) - 1, Number(fm[3]), Number(fm[4]), Number(fm[5])).getTime()
+    at = new Date(Number(fm[1]), Number(fm[2]) - 1, Number(fm[3]), Number(fm[4]), Number(fm[5]), Number(fm[6] || 0), Number(fm[7] || 0)).getTime()
   }
   return { expires: m ? m[1] : '', body, at }
 }
